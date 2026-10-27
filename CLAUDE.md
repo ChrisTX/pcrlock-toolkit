@@ -444,6 +444,38 @@ ExitBootServices events is buggy, not a configuration to accept.
   variable `db` whose data is the matching db `EFI_SIGNATURE_DATA` (owner GUID
   and cert), so they can be rebuilt offline from the db variable; that
   reproduced the logged digest on both machines.
+- **PCR 7 config records** (TCG PFP 1.06 r52 §3.3.4.8). In order:
+  SecureBoot, PK, KEK, db, dbx (always; missing means length 0), then
+  `dbt` and `dbr` **only if present and not empty**, then `AuditMode` and
+  `DeployedMode` on UEFI ≥ 2.5 while DeployedMode is off. Filling or
+  emptying `dbt`/`dbr`, or turning DeployedMode on, adds or removes whole
+  records instead of changing one. aurora has none of the optional ones
+  (5 records; no `AuditMode`/`DeployedMode` variables at all).
+- **OS recovery** (UEFI 2.11 §3.3, §3.4, §8.2, §32.6; nothing on aurora
+  supports it):
+  - `OsRecoveryOrder` (global, a list of vendor GUIDs) and `OsRecovery####`
+    under those GUIDs (load options like `Boot####`) are Secure Boot policy
+    variables. They must be signed by a cert chaining to `dbr` **or KEK**,
+    or by PK, so `dbr` only delegates the right to create recovery entries.
+    `dbr` itself is written like db (KEK or PK). §3.3 names
+    `EFI_VARIABLE_AUTHENTICATION_3` for `OsRecoveryOrder`, the `SetupMode`
+    text `AUTHENTICATION_2`.
+  - They run automatically when `BootOrder` fails, or when `OsIndications`
+    bit `0x20` is set (unauthenticated, so root can force it): each GUID in
+    order, its entries in hex order, then `BootOrder` once more, then
+    `PlatformRecovery####`. Images are verified against db/dbx as usual;
+    entries violating the policy are ignored.
+  - Supported only if `OsIndicationsSupported` has `0x20` (and then
+    `0x40` too); such firmware must also create a `PlatformRecovery####`
+    for the removable-media path. aurora: `0x1f`, no recovery bits, no
+    `PlatformRecovery####`, no `dbr`/`dbrDefault`. Bit `0x2` (timestamp
+    revocation) is set, so it claims `dbt` support. EDK2's headers define
+    neither `dbr` nor `0x20`, so EDK2-based firmware rarely has it.
+  - The PFP measures none of it: not the variables (PCR 1 is `Boot####`
+    and `BootOrder` only), not the signer, and "Booting to <Boot####>
+    Option" is only defined for `Boot####`. A recovery image still lands in
+    PCR 4, so running one fails the policy closed, but a planted entry is
+    invisible to the TPM until then.
 - **Late PCR 7 authorities with shim** are `[db, SbatLevel, db]`: firmware
   verifying shim, shim's `SbatLevel-605dab50-…` as `EV_EFI_VARIABLE_AUTHORITY`
   with the variable's text as data, then shim verifying systemd-boot against
@@ -743,6 +775,30 @@ the logged content against the digest. ✗ is expected for volume-key records
       read-back equals it; anything else still fails, so changes by others
       stay unaccepted even while a tool write is pending.
     - A scheduled rotation could reuse this later.
+    - The expected change can be an inserted or removed record, not only
+      changed contents: the first entry in `dbt`/`dbr` adds one, emptying
+      them removes it, turning DeployedMode on removes two (see the PCR 7
+      config records in the facts section).
+  - **`dbr` and OS recovery** (only on firmware with `OsIndicationsSupported`
+    bit `0x20`; untestable on aurora; see the OS recovery facts):
+    - **`dbr` source** `dbr.d`, like `db.d`; default empty, written with the
+      KEK, so a vendor `dbrDefault` key can't plant recovery entries. An
+      empty `dbr` isn't measured, so it costs nothing in PCR 7. The tool
+      warns about certs in `dbr` it didn't add.
+    - **Own entries** are signed with the KEK; a dedicated TPM-held
+      recovery key in `dbr` only pays off if entries change often (e.g. one
+      following a fallback UKI), so routine updates don't need the KEK. An
+      entry might start a recovery UKI when the normal chain fails (e.g. a
+      bad shim revocation). It never unlocks via the TPM, by design; its
+      image needs a db key, or the boot MOK if launched through shim.
+    - **Audit**, since nothing measures entries before they run: `pcrlock
+      decode --efivar` decodes `OsRecoveryOrder` and the entries,
+      `pcrlock check` reports entries we didn't sign and `OsIndications`
+      bit `0x20`, optionally triggered by the existing `PathChanged=` watch
+      on efivars.
+    - **`.auth` snapshot** gains `dbr.auth`, plus `OsRecoveryOrder` and our
+      entries; systemd-boot's auto-enroll knows none of them, so the tool
+      rewrites them after a key reset.
   - **Key rotation in two steps**, one predicted boot each, so one bootable
     path always exists:
     1. Write db with the new cert next to the old one (full write), and
@@ -871,7 +927,8 @@ the logged content against the digest. ✗ is expected for volume-key records
     - **Revocation by time:** an `EFI_CERT_X509_SHA256` entry in dbx with a
       revocation time, plus the service's root or issuing certificate in
       `dbt` (separate opt-in; that certificate has its own expiry, and a
-      long-lived revocation depends on it staying in `dbt`).
+      long-lived revocation depends on it staying in `dbt`). The first
+      `dbt` entry adds a PCR 7 record, and emptying `dbt` removes it.
     - **Firmware-only scope:** only binaries the firmware verifies are
       affected, i.e. shim, and only on firmware that implements `dbt`
       (EDK2-based, as far as known). shim supports neither
