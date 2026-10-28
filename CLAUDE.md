@@ -634,8 +634,12 @@ the logged content against the digest. ✗ is expected for volume-key records
   old binaries we signed. See the shim internals in the facts section.
   Suggested order: key management and `.auth` building → dbx/option ROMs →
   MOK-only signing → SBAT generations and revocations.
-  - **Keys.** tpm2-openssl by default (opt-out for file or other keys).
-    PK and KEK have a password. db and the boot MOK carry the code-signing
+  - **Keys.** The key source is a global default with a per-key override,
+    using `systemd-sbsign --private-key-source=` values, which also drive
+    openssl for `.auth` signing and `sign-file-tpm2`: `provider:tpm2`
+    (tpm2-openssl, the default), `file`, `provider:pkcs11` (e.g. PK/KEK on
+    a hardware token), `engine:…`. TPM2 keys are machine-bound (see the
+    key and file layout). PK and KEK have a password. db and the boot MOK carry the code-signing
     EKU; the DKMS key carries the module-signing EKU, so shim refuses
     images signed with it while the kernel still accepts its modules. Each
     key is enrolled directly as a self-signed cert, not under a shared CA,
@@ -961,6 +965,22 @@ the logged content against the digest. ✗ is expected for volume-key records
     - **Best effort:** several services, configurable and tried in order.
       A failed timestamp is a warning, never a failed signing or
       kernel-install.
+    - **Configuration:** a global default list of services used by every
+      signing key, with a per-key override (another list, or `none`), so
+      one external TSA can cover all keys.
+    - **PE signatures only.** Timestamps (and our SBAT lines, see the SBAT
+      tool) go only on EFI binaries: db keys on shim and the helper files,
+      MOKs on systemd-boot and UKIs. Never on:
+      - variable writes (PK, KEK, the `dbr` key): the PKCS#7 in
+        `EFI_VARIABLE_AUTHENTICATION_2` carries its own `EFI_TIME`, and an
+        extra attribute only risks fragile firmware parsers;
+      - kernel modules: the kernel reads no `dbt` or timestamps and
+        doesn't check certificate validity times for module signatures.
+
+      These are skipped by type, without a flag. A configured TSA on a
+      key that only signs such things is ignored with a notice.
+      `--skip-tsa` drops the timestamp from a single PE signature (e.g. an
+      offline build).
   - **Ephemeral db keys sealed by time (option for `Anchor=ephemeral-db`).**
     Sign at time T with an ephemeral key, timestamp the signature (see
     above), then put the key's certificate into dbx as
@@ -1075,6 +1095,28 @@ the logged content against the digest. ✗ is expected for volume-key records
     boot images, and in MokList or a certificate file shim trusts it for
     images too, unless it carries the module-signing EKU. The tool warns
     when such a key is anchored where shim trusts it for images.
+  - **Module key anchoring.** Module keys default to a MOK with the
+    module-signing EKU (shim refuses it for images, the kernel accepts it
+    for modules).
+    - Some distributions (as far as known Fedora, Debian, SUSE and their
+      derivatives) patch the kernel to also accept module signatures
+      against the `.platform` keyring (db). Upstream uses `.platform` only
+      for kexec. The patch adds a second validation path without changing
+      the keyrings, so it can't be read off the system.
+    - A setting (e.g. `ModuleKeysInPlatform=yes|no`, default `no`) allows
+      `Anchor=db` for module keys only when `yes`. Even then the tool
+      warns: the firmware trusts every db entry for boot images and, as
+      far as known, ignores EKUs, so a db-anchored module key could sign a
+      bootable EFI binary.
+    - The setup tool guesses the setting from `os-release` `ID`/`ID_LIKE`
+      (`fedora`, `debian`, `suse`) and writes it to the config; the user
+      can override it. A derivative may ship its own kernel without the
+      patch, so it's only a guess.
+    - Optional probe (later): sign a no-op module with an already
+      enrolled db key and try to load it. No test enrollment, so no extra
+      db write or PCR 7 change, but it needs kernel headers and the
+      signature goes into the signing log. Only worth it when the setting
+      is about to be turned on.
   - **Per-key revocation lists.** The signing log keeps, per db key and
     MOK, what it signed and which of those are revoked. dbx and the
     built-in vendor dbx (MokListX) are assembled from the lists of every
@@ -1134,6 +1176,34 @@ the logged content against the digest. ✗ is expected for volume-key records
     section's file padding, otherwise append a new section and rename the
     old one (e.g. `.osbat`), since shim refuses two `.sbat` sections. In
     Python, not objcopy. PCR 4 then locks the patched binary.
+  - **Merged `.sbat` from several sources:** the `sbat,1` header and the
+    binary's or stub's own upstream lines, then ours (key, kernel,
+    systemd, UKI). A duplicate component name is an error. `ukify --sbat=`
+    already appends to the stub's lines; systemd-boot uses the patch
+    above. Only PE binaries get our lines (see the TSA notes);
+    `--skip-sbat` skips our lines for one signature, but never removes an
+    existing `.sbat`: shim requires one on everything it verifies itself
+    (helper files, systemd-boot), except images verified through the shim
+    protocol.
+  - **Counters per key and binary kind**, e.g. `<prefix>-<key>-uki` and
+    `<prefix>-<key>-systemd-boot`, bumped on every signature, plus one UKI
+    component per kernel flavour. One counter per key alone would let
+    frequent UKI signatures push the rarely rebuilt systemd-boot out of a
+    window.
+  - **Sliding window:** SbatLevel requires generation ≥ current − N + 1
+    for a windowed component, so only the last N UKIs stay good. Kernel
+    and systemd lines are controlled independently: windowed too, or
+    pinned via `sbat require`.
+    - The lockout guard applies: never drop the booted binary or the kept
+      fallback, and raise the level only after a successful boot of the
+      new one, so the window effectively counts from the last good boot.
+    - Every raise is a predicted PCR 7 change (SbatLevel in 620) and a new
+      `revocations_sbat.efi` signed by the revocations or vendor key, so
+      it's an update step with the keystore attached.
+    - Generations are `UINT16`, enough for per-signature bumps. SbatLevel
+      grows by a line per windowed component, so keep their number small.
+    - It doesn't help against a reset SbatLevel plus an old revocations
+      file (see below).
   - SbatLevel changes don't touch other OSes' PCR 7 (only shim measures
     it). It still doesn't protect against an SbatLevel reset plus an old
     revocations file; that relies on rotating the key that signs them.
