@@ -1,7 +1,8 @@
 # pcrlock-toolkit
 
-Tooling around `systemd-pcrlock` for TPM2-unlocked Arch systems (shim →
-systemd-boot → UKI, dracut initrd). User-facing docs are in `README.md`; this
+Tooling around `systemd-pcrlock` for TPM2-unlocked systems (shim →
+systemd-boot → UKI, dracut initrd), developed and tested on Arch but not
+Arch-specific (see Conventions). User-facing docs are in `README.md`; this
 file records how the code is organised and *why* it is the way it is. Many of
 these decisions were reached by debugging real boots, so don't undo them
 without a reason.
@@ -103,6 +104,18 @@ port (planned: Python) can be checked against the same suite:
   extra packages; Python is there anyway where ukify builds UKIs) or Rust.
   Binary parsing goes to Python, not bash. `make check` parses the Python
   files and runs `ruff check` if available.
+- **Not distribution-specific.** The core tools must not assume Arch (or
+  any distribution). Distribution specifics live only at the edges:
+  package-manager hooks and packaging (`hooks/25-pcrlock-pe.hook`,
+  `PKGBUILD`), or **backends**. Tools that need OS-specific steps (e.g.
+  building recovery images, mkosi images, the setup tool's guesses) use
+  an expandable backend: a config matches `/etc/os-release` (`ID`, then
+  `ID_LIKE` in order) and selects a helper that does the OS-specific
+  part, e.g. `build-rescue-image` calling `build-arch-rescue-image` on
+  Arch, so a `build-fedora-rescue-image` can be added later without
+  touching the tool. Helpers are packaged under `/usr/lib`, overridable
+  from `/etc`, and a missing backend is a clear error, not an Arch
+  fallback.
 - Config files are `Key=Value`, **parsed, never sourced**. Unknown keys and
   malformed lines are hard errors with `file:line`.
 - platsec precedence: CLI > `PLATSEC_*` env > `platsec.conf` > defaults.
@@ -1157,7 +1170,7 @@ the logged content against the digest. ✗ is expected for volume-key records
     names could never be revoked again. E.g. `<prefix>-kernel-linux-zen`,
     `<prefix>-systemd`, `<prefix>-uki-linux-zen`, `<prefix>-systemd-boot`.
   - **Generations follow install order**, not version order: each install
-    event (pacman hook for kernels and systemd, each UKI signing) gets the
+    event (package-manager hook for kernels and systemd, each UKI signing) gets the
     next generation. The tool keeps the mapping generation ↔ package
     version; the `vendor_version` column can carry the package version for
     readers.
@@ -1258,8 +1271,9 @@ the logged content against the digest. ✗ is expected for volume-key records
   - **Setup tool.** Generates the pcrlock component files from a
     declarative description of the system; with that, systemd-repart and
     systemd-factory-reset can be made to fit the model.
-  - **Recovery images.** Builds recovery images (on Arch, a customised
-    ArchBoot ISO) and registers them as a `Boot####` entry, as a
+  - **Recovery images.** Builds recovery images through an OS backend
+    (see Conventions; on Arch, a customised ArchBoot ISO) and registers
+    them as a `Boot####` entry, as a
     systemd-boot fallback entry, or, where the firmware supports it, as an
     `OsRecovery####` entry through the Secure Boot tool (see `dbr` and OS
     recovery).
