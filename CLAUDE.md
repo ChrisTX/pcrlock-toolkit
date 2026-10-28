@@ -703,8 +703,9 @@ the logged content against the digest. ✗ is expected for volume-key records
     - An overwrite by another OS is restored before the next measurement,
       so PCR 7 doesn't change.
   - **Revocations.**
-    - `revocations_sbat.efi` (same payload in `.sbata` and `.sbatl`) is
-      built and signed with the revocations key when the UKI or
+    - `revocations_sbat.efi` (`.sbata` and `.sbatl`, the same payload
+      unless the SBAT tool configures different windows for `automatic`
+      and `latest`) is built and signed with the revocations key when the UKI or
       systemd-boot is built. It changes with every generation bump, so its
       old versions are never revoked by hash in dbx; rotating the
       revocations key cuts them off.
@@ -1200,10 +1201,45 @@ the logged content against the digest. ✗ is expected for volume-key records
     - Every raise is a predicted PCR 7 change (SbatLevel in 620) and a new
       `revocations_sbat.efi` signed by the revocations or vendor key, so
       it's an update step with the keystore attached.
-    - Generations are `UINT16`, enough for per-signature bumps. SbatLevel
-      grows by a line per windowed component, so keep their number small.
+    - SbatLevel grows by a line per windowed component, so keep their
+      number small.
     - It doesn't help against a reset SbatLevel plus an old revocations
       file (see below).
+  - **Generation rollover** (no `UINT16` limit in practice). As far as
+    read, shim matches component names exactly and only checks components
+    present in the binary's `.sbat`, so a new line is independent of the
+    old one. A logical component (e.g. the UKI counter) is a series of
+    lines `<prefix>-uki`, `<prefix>-uki-2`, …; the tool keeps the current
+    suffix and generation in its state.
+    - Signing uses at most 65534. A binary is revoked only if its
+      generation is below the level, so 65535 in SbatLevel blocks the whole
+      line; a binary signed with 65535 could never be revoked by it.
+    - Never write a value above 65535: `atoi` into `UINT16` wraps, and
+      65536 would become 0 and unrevoke every old binary.
+    - After 65534, new signatures carry only the next line, starting at 1
+      (the usual SBAT convention).
+    - Old lines stay in SbatLevel forever at 65535. Dropping one would make
+      its binaries unchecked by anything and bootable again. One permanent
+      line per 65534 signatures is negligible.
+    - **Window across lines:** the window counts the last N signatures of
+      the logical component, whatever line they're on. Each line's level
+      is the lowest generation of that line still in the window, or 65535
+      once none of its binaries are; so right after a rollover the old
+      line is raised step by step as before. The lockout guard covers all
+      lines.
+  - **Raising is configurable** per logical component: a window size for
+    automatic raising, or manual only (`sbat require`/an explicit raise).
+    - shim carries two payloads, `automatic` and `latest` (in its own
+      `.sbatlevel` and in `revocations_sbat.efi`'s `.sbata`/`.sbatl`),
+      chosen by `SbatPolicy` (see `Type=secureboot-authority`). They can
+      get different window sizes, e.g. a wide one for `automatic` and a
+      narrow one for `latest`.
+    - SbatLevel is replaced whole, not merged, and shim deletes
+      `SbatPolicy` after reading it: once `latest` was applied, the next
+      `automatic` payload with a newer datestamp replaces it with the wider
+      window again. To keep the narrow window, the tool sets `SbatPolicy`
+      to latest with every raise; datestamps must increase strictly
+      across both payloads. The PCR 7 prediction already models this.
   - SbatLevel changes don't touch other OSes' PCR 7 (only shim measures
     it). It still doesn't protect against an SbatLevel reset plus an old
     revocations file; that relies on rotating the key that signs them.
