@@ -116,6 +116,8 @@ port (planned: Python) can be checked against the same suite:
   touching the tool. Helpers are packaged under `/usr/lib`, overridable
   from `/etc`, and a missing backend is a clear error, not an Arch
   fallback.
+- **Not tied to systemd-boot.** The boot loader is a backend of its own,
+  separate from the OS backend (see Loader backends in Open items).
 - Config files are `Key=Value`, **parsed, never sourced**. Unknown keys and
   malformed lines are hard errors with `file:line`.
 - platsec precedence: CLI > `PLATSEC_*` env > `platsec.conf` > defaults.
@@ -1190,6 +1192,19 @@ the logged content against the digest. ✗ is expected for volume-key records
     section's file padding, otherwise append a new section and rename the
     old one (e.g. `.osbat`), since shim refuses two `.sbat` sections. In
     Python, not objcopy. PCR 4 then locks the patched binary.
+    - Appending (UKIs, built by us) is easy. **Replacing** in a prebuilt
+      binary is where it gets hard. Whether the distribution's lines are
+      kept is an OS-backend choice: Arch's `*.arch` lines are pointless
+      and get replaced; a Fedora backend keeps Fedora's lines (shim's
+      built-in revocations can target them) and appends ours.
+    - The limit is space, not policy: in place only within the section's
+      padding, a new section only with a free section table entry in the
+      headers. Without either, patching isn't possible.
+    - Patching breaks a distribution's signature (`.sbat` is covered by
+      the Authenticode hash), which is fine since our key re-signs it.
+    - The way out is **building systemd-boot ourselves**: as far as known,
+      systemd's meson `sbat-distro*` options set the distribution line at
+      build time, so no binary editing. It fits the mkosi image build.
   - **Merged `.sbat` from several sources:** the `sbat,1` header and the
     binary's or stub's own upstream lines, then ours (key, kernel,
     systemd, UKI). A duplicate component name is an error. `ukify --sbat=`
@@ -1277,6 +1292,31 @@ the logged content against the digest. ✗ is expected for volume-key records
     systemd-boot fallback entry, or, where the firmware supports it, as an
     `OsRecovery####` entry through the Secure Boot tool (see `dbr` and OS
     recovery).
+- **Loader backends (later).** Each loader backend covers building (or
+  patching), SBAT and signing, plus the pcrlock components for what it
+  measures. Users choose; the SBAT tool and signing are shared.
+  - **systemd-boot:** patch the `.sbat`, or build it ourselves (see the
+    SBAT tool).
+  - **GRUB:** under shim, GRUB may not load modules on its own, so the
+    build is a standalone image with all modules built in, an `sbat.csv`,
+    and our signature (as in the Arch wiki's "Shim-lock" section). The
+    `grub` line must carry upstream's current generation: shim's built-in
+    revocations target `grub`, so an outdated one is revoked at once; the
+    SBAT tool's merge with upstream's level tracks that.
+    - With UKIs (Type #2 entries, chainloaded via LoadImage, so in PCR 4)
+      GRUB's PCR 9 file measurements aren't needed. Type #1 entries
+      (separate kernel and initrd) would need PCR 8/9 handling.
+    - **Pin: lock PCR 8 with GRUB**, so no foreign config or edited menu
+      entry boots unnoticed: GRUB measures every command it runs into
+      PCR 8. That needs a new component type. The likely shape: the GRUB
+      build tool generates a fixed config embedded in the standalone
+      image (so it's in PCR 4 too) that only chainloads the UKI, and
+      derives the PCR 8 component from that config, since predicting
+      arbitrary `grub.cfg` scripts isn't feasible. GRUB's exact command
+      measurement format is still to be checked against a real log.
+  - **Limine:** enrols a hash of its config into its binary for Secure
+    Boot. Whether it measures anything into the TPM is unknown; check
+    before it can be a backend.
 - **Packaging.** `PKGBUILD` is a VCS package (`pcrlock-toolkit-git`) that
   clones the default branch from GitHub, so it only builds pushed commits
   (the header comment shows how to build the working copy). Add a regular
