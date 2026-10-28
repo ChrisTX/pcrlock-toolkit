@@ -747,8 +747,9 @@ the logged content against the digest. ✗ is expected for volume-key records
     - `dbx.auth`: a full snapshot, signed by KEK.
     - The `loader/keys/auto/` copies are always full snapshots of the
       current state.
-  - **KEK/db/dbx sources.** `/etc/pcrlock-toolkit/secureboot/{KEK,db,dbx}.d/*.conf`,
-    `Key=Value` and parsed, merged in name order. A CLI only adds and
+  - **KEK/db/dbx sources.** `{KEK,db,dbx}.d/*.conf` (default under
+    `/etc/pcrlock-toolkit/secureboot/`, or in the configured keystore, see
+    the key and file layout), `Key=Value` and parsed, merged in name order. A CLI only adds and
     removes these files and builds/applies from them. Types:
     - `certificate`, `sha256`, `esl`
     - `firmware-default`: `KEKDefault`/`dbDefault`/`dbxDefault`, like
@@ -885,20 +886,42 @@ the logged content against the digest. ✗ is expected for volume-key records
     SBAT generations and the rotated revocations key.
   - **Key and file layout.** A deliberate exception to the toolkit-owned
     `/etc/pcrlock-toolkit/` naming, since `/etc/secureboot` is an
-    established shared layout:
-    - `/etc/secureboot/keys/{PK,KEK,db,dbx}/`: only the signed lists built
-      from the sources, the sbkeysync keystore layout, so users can enroll
-      with sbkeysync. No private keys there, because sbkeysync parses
-      whatever those directories contain. sbkeysync only adds missing
-      entries; removals, rotations and full snapshots go through the tool,
-      and the README must say so.
-    - `/etc/secureboot/private/` (0700): private keys (TPM2 key blobs, or
-      files when opting out) and their certs.
+    established shared layout. The keystore root is **configurable**
+    (e.g. `KeyStore=` in a `secureboot.conf`, `--keystore=` for a drive
+    mounted only for an update; CLI > env > config > default, like
+    platsec), so the keys can live on an encrypted drive attached only
+    when the user decides to update (see the immutable image idea in Open
+    items). `/etc/secureboot` is the default; the layout below is relative
+    to the root:
+    - `keys/{PK,KEK,db,dbx}/`: only the signed lists built from the
+      sources, the sbkeysync keystore layout, so users can enroll with
+      sbkeysync (an export format, wherever the root is). No private keys
+      there, because sbkeysync parses whatever those directories contain.
+      sbkeysync only adds missing entries; removals, rotations and full
+      snapshots go through the tool, and the README must say so.
+    - `private/` (0700): private keys (TPM2 key blobs, or files when
+      opting out) and their certs. TPM2 blobs only work with this
+      machine's TPM, even when stored elsewhere; building on another
+      machine needs file keys or a key per builder (`Anchor=`/key source).
+    - The KEK/db/dbx/dbr sources, the signing log and the rotation states
+      belong to the keys and move with the root.
+    - **Public material stays on the system**, copied out of the keystore
+      on every update (or baked into an image): the certs, the owner GUID,
+      a snapshot of what's enrolled, and the expected-change records the
+      PCR 7 prediction reads at boot. `check`, `decode`, the `dbr`/recovery
+      audit and the prediction work with the keystore detached.
     - `/etc/pcrlock-toolkit/secureboot/owner-guid`: the owner GUID. It's
       configuration that must never change, so `/etc`, not `/var/lib`. It's
-      created on first use and never regenerated while an entry with that
-      owner is enrolled. There's no canonical location; sbctl keeps its own
-      in a file named `GUID`.
+      never regenerated while an entry with that owner is enrolled. There's
+      no canonical location; sbctl keeps its own in a file named `GUID`.
+    - **No implicit creation.** Keys and the owner GUID are created only by
+      an explicit `init`. A missing or unmounted keystore is a hard error,
+      never a reason to generate new keys or a new GUID.
+    - **Automatic jobs that need a private key** either require the
+      keystore or become update steps: module MOK creation in
+      `sign-file-tpm2` (moves into the image build, with DKMS), the staged
+      Microsoft dbx signing at early boot, key rotation. Moving the
+      revocations file in `pcrlock-prune.service` needs no key.
     - An existing keystore (old sbctl used `/usr/share/secureboot`, newer
       releases `/var/lib/sbctl`) is detected, and the tool refuses to mix
       keys with it.
@@ -1114,6 +1137,26 @@ the logged content against the digest. ✗ is expected for volume-key records
   - SbatLevel changes don't touch other OSes' PCR 7 (only shim measures
     it). It still doesn't protect against an SbatLevel reset plus an old
     revocations file; that relies on rotating the key that signs them.
+- **Roadmap.** First port `bin/pcrlock` to Python and the initrd tools to
+  Rust (the test suite pins the behaviour), then build the Secure Boot
+  tool, then the higher-level tools below on top of those. The low-level
+  tools must not assume where they run or where the keys are.
+- **Higher-level tools (ideas, much later).**
+  - **Immutable images.** Instead of updating in place, a tool (possibly
+    integrated with systemd-sysupdate) builds an image with mkosi. Since
+    the toolkit controls the whole boot path, DKMS modules can be built
+    and signed in the image build. Everything the build needs, including
+    the Secure Boot keys, lives on an encrypted drive or block device made
+    available only when the user decides to update. PCR 7 then changes only
+    for a new Microsoft dbx or an actual rebuild.
+  - **Setup tool.** Generates the pcrlock component files from a
+    declarative description of the system; with that, systemd-repart and
+    systemd-factory-reset can be made to fit the model.
+  - **Recovery images.** Builds recovery images (on Arch, a customised
+    ArchBoot ISO) and registers them as a `Boot####` entry, as a
+    systemd-boot fallback entry, or, where the firmware supports it, as an
+    `OsRecovery####` entry through the Secure Boot tool (see `dbr` and OS
+    recovery).
 - **Packaging.** `PKGBUILD` is a VCS package (`pcrlock-toolkit-git`) that
   clones the default branch from GitHub, so it only builds pushed commits
   (the header comment shows how to build the working copy). Add a regular
