@@ -68,7 +68,7 @@ sysctl.vm.mmap_rnd_compat_bits=16
 # Early-boot hygiene
 sysctl.kernel.kptr_restrict=2
 sysctl.kernel.dmesg_restrict=1
-sysctl.kernel.yama.ptrace_scope=2
+sysctl.kernel.yama.ptrace_scope=1
 sysctl.kernel.perf_event_paranoid=2
 sysctl.dev.tty.ldisc_autoload=0
 sysctl.dev.tty.legacy_tiocsti=0

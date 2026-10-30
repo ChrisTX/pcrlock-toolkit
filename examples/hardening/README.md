@@ -194,8 +194,10 @@ keys that systemd's own `sysctl.d` files don't set belong here, since
 - `kernel.kptr_restrict=2`, `kernel.dmesg_restrict=1`,
   `kernel.perf_event_paranoid=2`: no kernel pointers, dmesg or kernel
   profiling for unprivileged users.
-- `kernel.yama.ptrace_scope=2`: only `CAP_SYS_PTRACE` may ptrace. Debuggers
-  need root.
+- `kernel.yama.ptrace_scope=1`: ptrace is only allowed on processes with
+  a pre-defined relatioship. Set to `2` will allow only `CAP_SYS_PTRACE`
+  to ptrace, debuggers need root. Anything above `1` is incompatible with
+  anti-cheat solutions like Epic Games anti-cheat.
 - `dev.tty.ldisc_autoload=0`, `dev.tty.legacy_tiocsti=0`: no line-discipline
   autoloading, no `TIOCSTI` input injection.
 - `kernel.oops_limit=1`, `kernel.warn_limit=100`: panic after the first oops
