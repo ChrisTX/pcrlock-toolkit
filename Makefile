@@ -13,11 +13,11 @@ DATADIR     = $(PREFIX)/share/pcrlock-toolkit
 DOCDIR      = $(PREFIX)/share/doc/pcrlock-toolkit
 CONFDIR     = $(SYSCONFDIR)/pcrlock-toolkit
 
-SCRIPTS = bin/pcrlock bin/platsec-pcr-check bin/mor-lock libexec/sign-file-tpm2 \
+SCRIPTS = bin/pcrlock bin/platsec-pcr-check bin/mor-lock \
 	kernel-install/99-pcrlock.install \
 	dracut/91platsec/module-setup.sh dracut/91pcr15seal/module-setup.sh \
 	dracut/91morlock/module-setup.sh
-PYTHON = libexec/cel-decode tests/stubs/systemd-pcrlock tests/stubs/systemctl tests/*.py
+PYTHON = libexec/cel-decode libexec/sign-file-tpm2 tests/stubs/systemd-pcrlock tests/stubs/systemctl tests/*.py
 
 .PHONY: all check test install
 
@@ -27,7 +27,6 @@ check:
 	bash -n bin/pcrlock
 	dash -n bin/platsec-pcr-check
 	dash -n bin/mor-lock
-	dash -n libexec/sign-file-tpm2
 	dash -n kernel-install/99-pcrlock.install
 	bash -n dracut/91platsec/module-setup.sh
 	bash -n dracut/91pcr15seal/module-setup.sh

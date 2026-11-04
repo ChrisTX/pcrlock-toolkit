@@ -1,11 +1,196 @@
-#!/bin/sh
-# sign-file-tpm2: DKMS module signing with a TPM2-held key via tpm2-openssl.
-#
-# DKMS's sign_file, set in /etc/dkms/framework.conf.d/mok-signing.conf
-# (example in /usr/share/pcrlock-toolkit/examples/dkms/):
-#   sign_file="/usr/lib/pcrlock-toolkit/sign-file-tpm2"
-# The OpenSSL config only loads the default and tpm2 providers; override its
-# path with SIGN_FILE_TPM2_OPENSSL_CONF if needed.
-export OPENSSL_CONF="${SIGN_FILE_TPM2_OPENSSL_CONF:-/etc/pcrlock-toolkit/openssl-tpm2.cnf}"
-shift # drop the hash DKMS passes (sha512)
-exec /usr/lib/modules/"${kernelver:-$(uname -r)}"/build/scripts/sign-file sha384 "$@"
+#!/usr/bin/python3
+"""sign-file-tpm2: DKMS module signing with a TPM2-held key via tpm2-openssl.
+
+DKMS's sign_file, set in /etc/dkms/framework.conf.d/mok-signing.conf
+(example in /usr/share/pcrlock-toolkit/examples/dkms/):
+  sign_file="/usr/lib/pcrlock-toolkit/sign-file-tpm2"
+
+Called like the kernel's scripts/sign-file: <hash> <key> <x509> <module>
+[<dest>]. The hash DKMS passes is ignored; SIGN_FILE_TPM2_HASH (default
+sha384) is used instead.
+
+The kernel's sign-file can't sign with tpm2-openssl keys since OpenSSL 4:
+CMS signing without signed attributes (which module signatures require)
+treats keys that report no default digest as digest-less, and tpm2-openssl's
+keys report none. So this builds the CMS SignedData itself, exactly as
+sign-file would, has openssl pkeyutl sign the digest, checks the result
+with openssl cms -verify, and appends it with sign-file -s.
+
+The OpenSSL config only loads the default and tpm2 providers; override its
+path with SIGN_FILE_TPM2_OPENSSL_CONF if needed.
+"""
+
+import base64
+import hashlib
+import os
+import subprocess
+import sys
+import tempfile
+
+DIGESTS = {  # name: (OID, ecdsa-with-<hash> OID)
+    "sha256": ("2.16.840.1.101.3.4.2.1", "1.2.840.10045.4.3.2"),
+    "sha384": ("2.16.840.1.101.3.4.2.2", "1.2.840.10045.4.3.3"),
+    "sha512": ("2.16.840.1.101.3.4.2.3", "1.2.840.10045.4.3.4"),
+}
+RSA_ENCRYPTION = "1.2.840.113549.1.1.1"
+EC_PUBLIC_KEY = "1.2.840.10045.2.1"
+SIGNED_DATA = "1.2.840.113549.1.7.2"
+DATA = "1.2.840.113549.1.7.1"
+
+
+def die(msg):
+    sys.exit(f"sign-file-tpm2: {msg}")
+
+
+# --- DER ----------------------------------------------------------------------------
+
+def tlv(tag, content):
+    n = len(content)
+    if n < 0x80:
+        length = bytes([n])
+    else:
+        b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+        length = bytes([0x80 | len(b)]) + b
+    return bytes([tag]) + length + content
+
+
+def seq(*items):
+    return tlv(0x30, b"".join(items))
+
+
+def oid(dotted):
+    parts = [int(p) for p in dotted.split(".")]
+    out = bytes([40 * parts[0] + parts[1]])
+    for p in parts[2:]:
+        chunk = [p & 0x7F]
+        while p := p >> 7:
+            chunk.append(0x80 | (p & 0x7F))
+        out += bytes(reversed(chunk))
+    return tlv(0x06, out)
+
+
+def read_tlv(data, pos):
+    """(tag, start of content, end of element) of the element at pos."""
+    tag = data[pos]
+    n = data[pos + 1]
+    pos += 2
+    if n & 0x80:
+        k = n & 0x7F
+        n = int.from_bytes(data[pos:pos + k], "big")
+        pos += k
+    return tag, pos, pos + n
+
+
+def children(data, start, end):
+    out = []
+    while start < end:
+        tag, cstart, cend = read_tlv(data, start)
+        out.append((tag, start, cstart, cend))
+        start = cend
+    return out
+
+
+def decode_oid(content):
+    first = content[0]
+    parts = [first // 40, first % 40] if first < 80 else [2, first - 80]
+    v = 0
+    for b in content[1:]:
+        v = (v << 7) | (b & 0x7F)
+        if not b & 0x80:
+            parts.append(v)
+            v = 0
+    return ".".join(map(str, parts))
+
+
+def read_certificate(path):
+    """(issuer, serial, public key algorithm OID) of a PEM or DER certificate;
+    issuer and serial as their complete DER elements."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if b"-----BEGIN CERTIFICATE-----" in data:
+        body = data.split(b"-----BEGIN CERTIFICATE-----")[1].split(b"-----END")[0]
+        data = base64.b64decode(body)
+    try:
+        _, cstart, _ = read_tlv(data, 0)
+        _, tstart, tend = read_tlv(data, cstart)  # tbsCertificate
+        fields = children(data, tstart, tend)
+        if fields[0][0] == 0xA0:  # [0] version
+            fields = fields[1:]
+        serial, issuer, spki = fields[0], fields[2], fields[5]
+        algid = children(data, spki[2], spki[3])[0]
+        alg = children(data, algid[2], algid[3])[0]
+        if serial[0] != 0x02 or issuer[0] != 0x30 or alg[0] != 0x06:
+            raise ValueError
+    except (IndexError, ValueError):
+        die(f"{path}: not an X.509 certificate")
+    return (data[issuer[1]:issuer[3]], data[serial[1]:serial[3]],
+            decode_oid(data[alg[2]:alg[3]]))
+
+
+def signed_data(cert, hash_name, signature):
+    """The CMS ContentInfo sign-file writes with CMS_NOATTR, CMS_NOCERTS,
+    CMS_DETACHED and CMS_NOSMIMECAP (issuer and serial, no key id)."""
+    issuer, serial, key_alg = cert
+    digest_oid, ecdsa_oid = DIGESTS[hash_name]
+    if key_alg == RSA_ENCRYPTION:
+        sig_alg = seq(oid(RSA_ENCRYPTION), tlv(0x05, b""))
+    elif key_alg == EC_PUBLIC_KEY:
+        sig_alg = seq(oid(ecdsa_oid))
+    else:
+        die(f"unsupported key algorithm {key_alg} (only RSA and EC)")
+    digest_alg = seq(oid(digest_oid))
+    version = tlv(0x02, b"\x01")
+    signer_info = seq(version, seq(issuer, serial), digest_alg, sig_alg,
+                      tlv(0x04, signature))
+    content = seq(version, tlv(0x31, digest_alg), seq(oid(DATA)),
+                  tlv(0x31, signer_info))
+    return seq(oid(SIGNED_DATA), tlv(0xA0, content))
+
+
+def run(*cmd):
+    r = subprocess.run(cmd, capture_output=True, check=False)
+    if r.returncode != 0:
+        die(f"{cmd[0]} {cmd[1]} failed:\n{r.stderr.decode(errors='replace').rstrip()}")
+
+
+def main():
+    args = sys.argv[1:]
+    if len(args) not in (4, 5):
+        sys.exit("usage: sign-file-tpm2 <hash> <key> <x509> <module> [<dest>]")
+    _, key, x509, module = args[:4]
+    hash_name = os.environ.get("SIGN_FILE_TPM2_HASH", "sha384")
+    if hash_name not in DIGESTS:
+        die(f"unsupported hash {hash_name} (one of {', '.join(DIGESTS)})")
+    os.environ["OPENSSL_CONF"] = os.environ.get(
+        "SIGN_FILE_TPM2_OPENSSL_CONF", "/etc/pcrlock-toolkit/openssl-tpm2.cnf")
+    kernelver = os.environ.get("kernelver") or os.uname().release
+    sign_file = os.environ.get("SIGN_FILE_TPM2_SIGN_FILE",
+                               f"/usr/lib/modules/{kernelver}/build/scripts/sign-file")
+
+    cert = read_certificate(x509)
+    h = hashlib.new(hash_name)
+    with open(module, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+
+    with tempfile.TemporaryDirectory(prefix="sign-file-tpm2.") as tmp:
+        digest, sig, p7 = (os.path.join(tmp, n) for n in ("digest", "sig", "p7s"))
+        with open(digest, "wb") as f:
+            f.write(h.digest())
+        # The digest is signed as is (PKCS#1 v1.5 for RSA, DER ECDSA-Sig-Value
+        # for EC), the same signature CMS would produce.
+        run("openssl", "pkeyutl", "-sign", "-inkey", key, "-pkeyopt",
+            f"digest:{hash_name}", "-in", digest, "-out", sig)
+        with open(sig, "rb") as f:
+            der = signed_data(cert, hash_name, f.read())
+        with open(p7, "wb") as f:
+            f.write(der)
+        # A wrong signature would only show when the module fails to load.
+        run("openssl", "cms", "-verify", "-binary", "-inform", "DER", "-in", p7,
+            "-content", module, "-certfile", x509, "-nointern", "-noverify",
+            "-out", os.devnull)
+        run(sign_file, "-s", p7, hash_name, x509, *args[3:])
+
+
+if __name__ == "__main__":
+    main()

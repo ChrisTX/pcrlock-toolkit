@@ -18,7 +18,11 @@ for a TPM2-unlocked system:
   separator into PCR 15 at the end of the initrd.
 - **`sign-file-tpm2`**: DKMS module signing with a TPM2-held key. To use it,
   copy `/usr/share/pcrlock-toolkit/examples/dkms/framework.conf.d/mok-signing.conf`
-  to `/etc/dkms/framework.conf.d/` and adjust the key paths.
+  to `/etc/dkms/framework.conf.d/` and adjust the key paths. It signs with
+  sha384 (`SIGN_FILE_TPM2_HASH` overrides it) and builds the signature
+  itself, because the kernel's `sign-file` fails with tpm2-openssl keys
+  since OpenSSL 4 (`CMS_final: cms datafinal error`). The kernel's
+  `sign-file -s` still appends it.
 
 ## Layout
 

@@ -42,6 +42,20 @@ without a reason.
   same commit when an example changes.
 - `libexec/sign-file-tpm2` + `conf/openssl-tpm2.cnf`: DKMS signing with a
   TPM2 key. Unrelated to pcrlock; may move to its own package.
+  Python: since OpenSSL 4, CMS signing without signed attributes treats a
+  key whose `EVP_PKEY_get_default_digest_nid()` fails as digest-less
+  (`cms_mdless_signing`, meant for ML-DSA/EdDSA) and fetches a signature
+  algorithm named after the key type (`RSA`, `EC`), which fails.
+  tpm2-openssl's keys report neither a default nor (scheme-less keys) a
+  mandatory digest (same cause as tpm2-openssl#117, "no default digest"),
+  and the kernel rejects module signatures with signed attributes. So the
+  helper builds the SignedData exactly as `sign-file` does (`CMS_NOATTR`,
+  `CMS_NOCERTS`, detached, issuer and serial), signs the digest with
+  `openssl pkeyutl`, checks it with `openssl cms -verify` and appends it
+  with `sign-file -s`. Byte-identical to `sign-file` for RSA (deterministic)
+  and checked on aurora: a MOK-signed test module loads with
+  `sig_enforce=Y`, the unsigned one is refused. The proper fix is
+  tpm2-openssl reporting `OSSL_PKEY_PARAM_DEFAULT_DIGEST`.
   The DKMS config is an example
   (`examples/dkms/framework.conf.d/mok-signing.conf`), not installed to
   `/etc/dkms`: DKMS reads every file there, so installing it would turn on
@@ -78,6 +92,8 @@ port (planned: Python) can be checked against the same suite:
   - `bootctl`, `platsec-pcr-check`.
 - `tests/efi.py` builds variables, signature lists, log records and a
   minimal PE with a long-named `.sbatlevel` section.
+- `tests/test_sign_file.py` compares `sign-file-tpm2` with the running
+  kernel's `scripts/sign-file` using file keys (skipped without headers).
 - `tests/test_kernel_install.py` runs the kernel-install plugin with
   `/usr/bin/pcrlock` replaced, by a recorder and end to end through the
   sandboxed `pcrlock`.
