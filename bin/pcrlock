@@ -964,8 +964,9 @@ suspend_notice() {
 
 # pending_capsules: prints what fwupd's uefi-capsule plugin staged for the next
 # boot, one line each, and fails if nothing is. Two methods:
-# - fwupd.efi: fwupd-<class>-<hw_inst> holds EFI_UPDATE_INFO; status (u32 at
-#   48, after the 4 bytes of efivarfs attributes) 1 is ATTEMPT_UPDATE.
+# - fwupd.efi, or systemd-boot since 263: fwupd-<class>-<hw_inst> holds
+#   EFI_UPDATE_INFO; status (u32 at 48, after the 4 bytes of efivarfs
+#   attributes) 1 is ATTEMPT_UPDATE.
 # - capsule on disk: OsIndications bit 2 (FILE_CAPSULE_DELIVERY_SUPPORTED).
 # The capsule files on the ESP follow with size and mtime, so that staging an
 # update again gives a new fingerprint.

@@ -292,7 +292,8 @@ Any change in efivarfs starts `pcrlock suspend-firmware --if-capsule-pending`,
 which suspends only if fwupd's uefi-capsule plugin staged an update:
 
 - an `fwupd-*-0abba7dc-e516-4167-bbf5-4d9d1c739416` variable with status
-  "attempt update" (updates applied by `fwupdx64.efi`)
+  "attempt update" (updates applied by `fwupdx64.efi`, or by systemd-boot
+  itself since systemd 263)
 - or bit 2 of `OsIndications` (capsule on disk)
 
 A suspension is made once per staged update: its fingerprint (the variables

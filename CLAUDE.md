@@ -330,7 +330,11 @@ do: one boot without the firmware PCRs. Details that matter:
   isn't an option. Detection follows fwupd's uefi-capsule source:
   `fwupd-<class>-<hw_inst>` in GUID `0abba7dc-…` holds `EFI_UPDATE_INFO`
   (status u32 at struct offset 48, 1 = attempt update; efivarfs adds 4 bytes
-  of attributes), and capsule on disk sets `OsIndications` bit 2.
+  of attributes), and capsule on disk sets `OsIndications` bit 2. Since
+  systemd 263, systemd-boot applies capsules on its own disk itself, without
+  `fwupdx64.efi`, and tells fwupd so with `BootloaderSupportsFwupd`. It reads
+  the same variables and status (read in its `fwupdate.c`, not yet seen on a
+  real update), so the detection covers both.
   - The watch is `PathChanged=` on the efivars directory, since the variable
     name contains the ESRT class and the hardware instance. Events while the
     service runs don't start it again, hence the `sleep 2` before checking.
@@ -391,10 +395,13 @@ drop-ins are examples for `/etc/mkosi-initrd`, never installed to
 `/usr/lib/mkosi-initrd`, which would apply them to every build. Every
 `ExtraTrees=` source must exist, so host unit drop-ins are commented out.
 
-Checking an image: `systemctl --root=<dir> is-enabled` reports these units
-(and systemd's own `systemd-pcrextend.socket`) as `disabled`, because it
-ignores `.wants/` symlinks under `/usr/lib`, and `list-dependencies` refuses
-`--root=`. Use `SYSTEMD_UNIT_PATH=<dir>/etc/systemd/system:<dir>/usr/lib/systemd/system
+Checking an image: since systemd 263, `systemctl --root=<dir> is-enabled`
+reports these units (and systemd's own `systemd-pcrextend.socket`) as
+`enabled` if their `.wants/` symlink under `/usr/lib` is there, and `disabled`
+if not (checked with a scratch root). The host's `systemctl` counts, not the
+image's. Before 263 it ignored those symlinks and always said `disabled`, and
+`list-dependencies` refuses `--root=`. There, or to see the resolved
+dependencies, use `SYSTEMD_UNIT_PATH=<dir>/etc/systemd/system:<dir>/usr/lib/systemd/system
 /usr/lib/systemd/systemd --test --system --unit=initrd.target` and look for
 `Wants:` under `initrd.target`. Build with `-t cpio`: mkosi 27.1's
 `-t directory` crashes copying the result out. Running mkosi-initrd
