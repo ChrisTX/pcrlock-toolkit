@@ -63,10 +63,10 @@ without a reason.
   would conflict with a user's existing file of the same name.
 
 ```text
-make check                   # bash -n, sh -n, shellcheck, ruff; must pass (makepkg)
-make test                    # pytest tests/; must pass (makepkg)
+make check                   # bash -n, sh -n, shellcheck, ruff; must pass (the package runs it)
+make test                    # pytest tests/; must pass (the package runs it)
 make install DESTDIR=/tmp/x  # staged install to inspect the layout
-makepkg -si                  # pcrlock-toolkit-git from GitHub (pushed commits only)
+sudo make install            # the working copy, without a package
 ```
 
 **Tests** (`tests/`, pytest) pin the behaviour of `bin/pcrlock`, so that a
@@ -123,8 +123,8 @@ port (planned: Python) can be checked against the same suite:
   files and runs `ruff check` if available.
 - **Not distribution-specific.** The core tools must not assume Arch (or
   any distribution). Distribution specifics live only at the edges:
-  package-manager hooks and packaging (`hooks/25-pcrlock-pe.hook`,
-  `PKGBUILD`), or **backends**. Tools that need OS-specific steps (e.g.
+  package-manager hooks (`hooks/25-pcrlock-pe.hook`) and packaging (kept
+  elsewhere, see Packaging), or **backends**. Tools that need OS-specific steps (e.g.
   building recovery images, mkosi images, the setup tool's guesses) use
   an expandable backend: a config matches `/etc/os-release` (`ID`, then
   `ID_LIKE` in order) and selects a helper that does the OS-specific
@@ -1350,9 +1350,11 @@ the logged content against the digest. ✗ is expected for volume-key records
   - **Limine:** enrols a hash of its config into its binary for Secure
     Boot. Whether it measures anything into the TPM is unknown; check
     before it can be a backend.
-- **Packaging.** `PKGBUILD` is a VCS package (`pcrlock-toolkit-git`) that
-  clones the default branch from GitHub, so it only builds pushed commits
-  (the header comment shows how to build the working copy). Add a regular
+- **Packaging.** The PKGBUILD is in the repository of the AUR packages
+  (`packages/local/pcrlock-toolkit-git` of ChrisTX/aur-packages), next to the
+  install scriptlet, whose messages follow the examples and commands here. It
+  is a VCS package that clones the default branch from GitHub, so it only
+  builds pushed commits; a new dependency goes there. Add a regular
   package with a tagged source once there's a release; `pkgver()` already
   switches to `<tag>.r<n>.<hash>` after the first tag.
 
