@@ -104,11 +104,21 @@ own default, `760-:940-`, would.
 ### Policy size
 
 make-policy builds one TPM2 PolicyOR per PCR, and a PolicyOR takes at most 8
-branches. The number of values a PCR can take is the product of the variant
+branches. Since systemd 263 it nests them, so a PCR can take up to 32768
+values, but an initrd with an older systemd can't unlock with such a policy.
+`pcrlock` therefore allows more than 8 only if `systemd-pcrlock` and every UKI
+in `EFI/Linux/` on the ESP and XBOOTLDR partition are 263 or newer. It reads
+the version of a UKI's systemd-stub from its `.sbat` section, assuming the
+initrd was built from the same systemd. With boot entries that use a separate
+kernel and initrd, or if a version can't be read, the limit stays at 8, and
+`pcrlock check` says why when a PCR reaches it. Before downgrading systemd or
+booting an older UKI from elsewhere, get back to 8 values or fewer.
+
+The number of values a PCR can take is the product of the variant
 counts of all components that measure into it, and inside the `--location=`
 window every point where the boot may stop adds its own value. A pending UKI,
 shim and systemd-boot update (each with a `-previous` variant) already uses
-all 8 for PCR 4.
+8 for PCR 4.
 
 Before every policy update `pcrlock` counts this per PCR, using `--location=`
 and `--pcr=` from the make-policy unit, and refuses to update the policy if a

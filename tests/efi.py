@@ -91,3 +91,18 @@ def pe_with_sbatlevel(automatic, latest):
     struct.pack_into("<8sIIIIIIHHI", out, sec_table, name, len(section),
                      0x1000, len(section), data_off, 0, 0, 0, 0, 0x40000040)
     return bytes(out) + section + strtab
+
+
+def pe_with_sbat(sbat):
+    """A minimal PE32+ file whose only section is .sbat, padded to the file
+    alignment as in a real UKI."""
+    data = sbat.encode()
+    raw = data.ljust((len(data) + 0x1ff) & ~0x1ff, b"\0")
+    out = bytearray(0x200)
+    out[0:2] = b"MZ"
+    struct.pack_into("<I", out, 0x3C, 0x40)
+    out[0x40:0x44] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", out, 0x44, 0x8664, 1, 0, 0, 0, 0, 0x22)
+    struct.pack_into("<8sIIIIIIHHI", out, 0x58, b".sbat", len(data),
+                     0x1000, len(raw), 0x200, 0, 0, 0, 0, 0x40000040)
+    return bytes(out) + raw

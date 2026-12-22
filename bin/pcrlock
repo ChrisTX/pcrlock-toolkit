@@ -17,8 +17,11 @@ readonly CEL_DECODE=/usr/lib/pcrlock-toolkit/cel-decode
 readonly CRYPTTAB=/etc/crypttab
 readonly MAKE_POLICY_UNIT=systemd-pcrlock-make-policy.service
 # make-policy builds one PolicyOR per PCR, and TPM2_PolicyOR takes at most 8
-# branches.
-readonly MAX_PCR_VALUES=8
+# branches. Since systemd 263 PolicyORs are nested, up to 8^5 values, but only
+# an initrd with 263 or newer can unlock with such a policy (see set_max_values).
+readonly FLAT_PCR_VALUES=8
+readonly NESTED_PCR_VALUES=32768
+readonly NESTED_SINCE=263
 # systemd-pcrlock's defaults for make-policy --location= and --pcr=.
 readonly PCRLOCK_DEFAULT_LOCATION=760-:940-
 readonly DEFAULT_PCRS=0-5,7,11,13-15
@@ -62,6 +65,9 @@ capsule_fp=
 mp_argv=()
 mp_pcrs=()
 mp_location=
+# Set by set_max_values.
+max_values=$FLAT_PCR_VALUES
+max_reason=
 tmp=
 CEL=
 
@@ -85,7 +91,8 @@ Commands:
   uki remove KVER          Remove the UKI variant KVER, unless it is the
                            running one (prune removes that after reboot).
   check                    Show how many values each PCR can take in the
-                           policy (at most $MAX_PCR_VALUES), and whether
+                           policy (at most $FLAT_PCR_VALUES, or $NESTED_PCR_VALUES if systemd
+                           and all installed UKIs are $NESTED_SINCE or newer), and whether
                            make-policy uses --location=$opt_location (Location=
                            in pcrlock.conf). Both are checked before every
                            policy update.
@@ -711,18 +718,75 @@ check_location() {
     return 1
 }
 
-# check_budget: fails if a PCR could take more values than one PolicyOR holds.
+# uki_systemd_version UKI: prints the major version of the systemd-stub in a
+# UKI, from its .sbat section; fails if there is none. It stands in for the
+# systemd version of the initrd, normally built from the same installation.
+uki_systemd_version() {
+    local sec=$tmp/uki-sbat.bin v
+    # In a subshell, since pe_section dies on files that aren't PE binaries.
+    (pe_section "$1" .sbat "$sec") 2>/dev/null || return 1
+    v=$(tr -d '\0' <"$sec" | awk -F, '$1 == "systemd-stub" { print $5; exit }')
+    [[ $v =~ ^([0-9]+) ]] || return 1
+    echo "${BASH_REMATCH[1]}"
+}
+
+# set_max_values: sets max_values to the number of values a PCR may take in the
+# policy, and max_reason to why it is only $FLAT_PCR_VALUES. More needs a
+# systemd-pcrlock that nests PolicyORs, and the same in every initrd that may
+# have to unlock with the policy. Whatever can't be checked counts as too old.
+set_max_values() {
+    local v dir f found=0
+    local -A dirs=()
+    max_values=$FLAT_PCR_VALUES
+    v=$("$PCRLOCK" --version 2>/dev/null | awk 'NR == 1 { print $2 }') || true
+    if [[ $v =~ ^([0-9]+) ]]; then v=${BASH_REMATCH[1]}; else v=0; fi
+    if ((v < NESTED_SINCE)); then
+        max_reason="more needs systemd $NESTED_SINCE"
+        return 0
+    fi
+    for f in --print-esp-path --print-boot-path; do
+        dir=$(bootctl "$f" 2>/dev/null) || continue
+        [[ -z $dir ]] || dirs[$dir]=1
+    done
+    for dir in "${!dirs[@]}"; do
+        for f in "$dir"/loader/entries/*.conf; do
+            if grep -qE '^[[:space:]]*(linux|uki|uki-url)[[:space:]]' "$f"; then
+                max_reason="more needs systemd $NESTED_SINCE in every initrd, which can't be checked for $f"
+                return 0
+            fi
+        done
+        for f in "$dir"/EFI/Linux/*.[eE][fF][iI]; do
+            found=1
+            v=$(uki_systemd_version "$f") || v=0
+            if ((v < NESTED_SINCE)); then
+                ((v)) || v=unknown
+                max_reason="more needs systemd $NESTED_SINCE in every UKI, but $f has version $v"
+                return 0
+            fi
+        done
+    done
+    if ((!found)); then
+        max_reason="more needs systemd $NESTED_SINCE in every initrd, but no UKI was found to check"
+        return 0
+    fi
+    max_values=$NESTED_PCR_VALUES
+    max_reason=
+}
+
+# check_budget: fails if a PCR could take more values than the policy can hold.
 check_budget() {
     local pcr n over=0 counts
     counts=$(pcr_value_counts) || exit 1
+    set_max_values
     while IFS=$'\t' read -r pcr n; do
         [[ -n $pcr ]] || continue
         debug "PCR $pcr: $n possible value(s)"
-        if ((n > MAX_PCR_VALUES)); then
-            warn "PCR $pcr can take $n values, more than the $MAX_PCR_VALUES a policy can hold"
+        if ((n > max_values)); then
+            warn "PCR $pcr can take $n values, more than the $max_values a policy can hold"
             over=1
         fi
     done <<<"$counts"
+    if ((over)) && [[ -n $max_reason ]]; then warn "$max_reason"; fi
     ((!over)) || warn "drop variants (e.g. 'pcrlock prune' after a reboot) or merge components; see 'pcrlock check'"
     ((!over))
 }
@@ -867,24 +931,27 @@ cmd_prune() {
 }
 
 cmd_check() {
-    local pcr n state over=0 counts
+    local pcr n state over=0 full=0 counts
     suspend_notice
     check_location || over=1
     counts=$(pcr_value_counts) || exit 1
+    set_max_values
     printf '%-4s %-7s %s\n' PCR VALUES STATE
     while IFS=$'\t' read -r pcr n; do
         [[ -n $pcr ]] || continue
         state=ok
-        if ((n > MAX_PCR_VALUES)); then
-            state="over the limit (max $MAX_PCR_VALUES)"
-            over=1
-        elif ((n == MAX_PCR_VALUES)); then
+        if ((n > max_values)); then
+            state="over the limit (max $max_values)"
+            over=1 full=1
+        elif ((n == max_values)); then
+            full=1
             # Still valid, but the next -previous variant on this PCR is
             # refused.
             state="at the limit, no room for another variant"
         fi
         printf '%-4s %-7s %s\n' "$pcr" "$n" "$state"
     done <<<"$counts"
+    if ((full)) && [[ -n $max_reason ]]; then warn "$max_reason"; fi
     ((!over))
 }
 

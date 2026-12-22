@@ -15,6 +15,7 @@
   $STUB_ROOT/var/lib/pcrlock.d from PCRs 0+2 / 1+3 of the log.
 - list-components --json=short: components from $STUB_COMPONENT_DIRS (":"
   separated, earlier ones override same-named later ones), sorted by id.
+- --version: "systemd <version>" from $STUB_ROOT/version, default 263.
 - Exit codes can be forced with $STUB_ROOT/fail/<verb>.
 """
 
@@ -72,7 +73,14 @@ def var_event(guid, name, data):
             + name.encode("utf-16-le") + data)
 
 
-if verb == "cel":
+if verb == "--version":
+    try:
+        with open(os.path.join(ROOT, "version")) as f:
+            version = f.read().strip()
+    except FileNotFoundError:
+        version = "263"
+    print(f"systemd {version} ({version}-1-arch)\n+PAM +AUDIT")
+elif verb == "cel":
     with open(os.path.join(ROOT, "cel.json")) as f:
         sys.stdout.write(f.read())
 elif verb in ("lock-pe", "lock-uki"):

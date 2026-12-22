@@ -88,6 +88,7 @@ port (planned: Python) can be checked against the same suite:
     replaces only that variant of `/usr/lib`'s `500-separator`), with
     `/dev/null` symlinks masking. A test checks the real tool's output
     shape.
+    `--version` reports 263 unless a test writes another `version` file.
   - `systemctl`: `show` resolves the runtime drop-in like the real unit.
   - `bootctl`, `platsec-pcr-check`.
 - `tests/efi.py` builds variables, signature lists, log records and a
@@ -244,8 +245,15 @@ deadlock: restarting a unit ordered after itself. It sets `TMPDIR` to its
 `RuntimeDirectory` because `/tmp` may not be mounted yet.
 
 **Variant budget.** make-policy builds one PolicyOR per PCR, so each PCR can
-take at most 8 values (upstream discussion about cascading PolicyORs, not
-implemented). The count is the product of per-component variant counts
+take at most 8 values, or 8^5 = 32768 since systemd 263, which nests them
+(up to 8 the policy is still flat, so older initrds keep working). The
+unlocking side must replay the same tree, so `set_max_values` allows more
+than 8 only if `systemd-pcrlock --version` and the `systemd-stub` line in the
+`.sbat` of every UKI on the ESP/XBOOTLDR are 263 or newer. The stub version
+stands in for the initrd's, which can't be read cheaply; a UKI built from a
+prebuilt older initrd would fool it. Unknown always means 8: no UKI found,
+unreadable `.sbat`, Type #1 entries with `linux`/`uki`. The count is the
+product of per-component variant counts
 (variants that differ on that PCR), summed over the stop points of the
 `--location=` window: the state before the window start, then after each
 window component that touches the PCR; components after the end are ignored.
@@ -255,7 +263,9 @@ overrides across `/etc`, `/var/lib`, `/usr/lib`) and `--location=`/`--pcr=`
 from the make-policy unit's `ExecStart=`, defaulting to `760-:940-`.
 `apply_policy` refuses `now` and `mark` when over budget (the old NV policy
 stays valid) and only warns with `none`. This is why PCR 7 support predicts
-dbx and SbatLevel only: variants for arbitrary db changes multiply past 8.
+dbx and SbatLevel only: variants for arbitrary db changes multiply past 8,
+and the toolkit still has to work with the flat limit. (Other "8-value"
+remarks in this file are about that limit too.)
 
 **`Type=secureboot-policy`.** Wraps `lock-secureboot-policy`, which reads the
 current EFI variables, so after a runtime dbx update it predicts the next

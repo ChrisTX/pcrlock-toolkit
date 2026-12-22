@@ -1,4 +1,8 @@
 #!/bin/sh
-# Stub bootctl for the tests: --print-esp-path prints $STUB_ROOT/esp if it exists.
-[ "$1" = --print-esp-path ] && [ -d "$STUB_ROOT/esp" ] && { echo "$STUB_ROOT/esp"; exit 0; }
+# Stub bootctl for the tests: --print-esp-path prints $STUB_ROOT/esp if it
+# exists, --print-boot-path $STUB_ROOT/xbootldr, or else the ESP.
+[ "$1" = --print-boot-path ] && [ -d "$STUB_ROOT/xbootldr" ] && { echo "$STUB_ROOT/xbootldr"; exit 0; }
+case $1 in
+--print-esp-path | --print-boot-path) [ -d "$STUB_ROOT/esp" ] && { echo "$STUB_ROOT/esp"; exit 0; } ;;
+esac
 exit 1

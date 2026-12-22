@@ -3,6 +3,9 @@ and the --location= check."""
 
 import json
 
+import efi
+import pytest
+
 
 def variants(sb, component, *digest_sets, pcr=4):
     """A <component>.pcrlock.d with one variant per digest set."""
@@ -175,3 +178,101 @@ def test_policy_mark_refused_over_budget(sb):
     assert r.returncode == 1
     assert "not updating the policy; the current one stays in place" in r.stderr
     assert sb.calls("systemctl set-property") == []
+
+
+# --- more than 8 values (nested PolicyORs, systemd 263) -------------------------------
+
+def stub_sbat(version):
+    return ("sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n"
+            f"systemd-stub,1,The systemd Developers,systemd,{version},https://systemd.io/\n"
+            f"systemd-stub.arch,1,Arch Linux,systemd,{version},https://archlinux.org/\n")
+
+
+def uki(sb, version, name="a.efi", boot="esp"):
+    p = sb.root / boot / "EFI/Linux" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(efi.pe_with_sbat(stub_sbat(version)))
+    return p
+
+
+def nine_values(sb):
+    variants(sb, "625-shim", ["a"], ["b"], ["c"])
+    variants(sb, "630-systemd-boot", ["d"], ["e"], ["f"])
+    sb.component("799-seal.conf", "Type=raw\nPCR=15\nText=x\n")
+
+
+@pytest.mark.parametrize("version", ["263", "263.1", "264~rc1"])
+def test_nested_limit(sb, version):
+    nine_values(sb)
+    uki(sb, version)
+    r = sb.ok("check")
+    assert check_table(r.stdout)[4] == (9, "ok")
+    assert r.stderr == ""
+    sb.ok("generate")
+    assert sb.calls("systemctl restart") == [
+        "systemctl restart systemd-pcrlock-make-policy.service"]
+
+
+def refused(sb, reason):
+    r = sb.run("generate")
+    assert r.returncode == 1
+    assert "PCR 4 can take 9 values, more than the 8 a policy can hold" in r.stderr
+    assert reason in r.stderr
+    assert sb.calls("systemctl restart") == []
+    r = sb.run("check")
+    assert check_table(r.stdout)[4] == (9, "over the limit (max 8)")
+    assert reason in r.stderr
+
+
+@pytest.mark.parametrize("version", ["262.3", "garbage"])
+def test_flat_limit_with_old_systemd(sb, version):
+    nine_values(sb)
+    uki(sb, "263")
+    (sb.root / "version").write_text(version)
+    refused(sb, "more needs systemd 263")
+
+
+def test_flat_limit_with_one_old_uki(sb):
+    nine_values(sb)
+    uki(sb, "263")
+    old = uki(sb, "262.3", name="old+3.EFI")
+    refused(sb, f"{old} has version 262")
+
+
+def test_flat_limit_with_old_uki_on_xbootldr(sb):
+    nine_values(sb)
+    uki(sb, "263")
+    old = uki(sb, "262", boot="xbootldr")
+    refused(sb, f"{old} has version 262")
+
+
+@pytest.mark.parametrize("data", [b"not a PE", efi.pe_with_sbat("sbat,1,x\n"),
+                                  efi.pe_with_sbatlevel("a", "b")])
+def test_flat_limit_with_unreadable_uki(sb, data):
+    nine_values(sb)
+    p = uki(sb, "263")
+    p.write_bytes(data)
+    refused(sb, f"{p} has version unknown")
+
+
+def test_flat_limit_without_uki(sb):
+    nine_values(sb)
+    refused(sb, "no UKI was found to check")
+
+
+def test_flat_limit_with_separate_initrd(sb):
+    nine_values(sb)
+    uki(sb, "263")
+    entry = sb.root / "esp/loader/entries/arch.conf"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("title Arch\nlinux /vmlinuz-linux\ninitrd /initramfs.img\n")
+    refused(sb, f"can't be checked for {entry}")
+
+
+def test_other_loader_entries_keep_nested_limit(sb):
+    nine_values(sb)
+    uki(sb, "263")
+    entry = sb.root / "esp/loader/entries/windows.conf"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("title Windows\nefi /EFI/Microsoft/Boot/bootmgfw.efi\n")
+    assert check_table(sb.ok("check").stdout)[4] == (9, "ok")
