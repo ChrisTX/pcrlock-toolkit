@@ -9,7 +9,7 @@
 
 _pkgname=pcrlock-toolkit
 pkgname=$_pkgname-git
-pkgver=r42.c5727d9
+pkgver=r56.312e773
 pkgrel=1
 pkgdesc="Tools around systemd-pcrlock: declarative component generation, UKI locking, initrd platform security baseline and PCR 15 initrd seal"
 arch=('any')
