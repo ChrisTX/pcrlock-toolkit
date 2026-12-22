@@ -24,6 +24,17 @@ for a TPM2-unlocked system:
   since OpenSSL 4 (`CMS_final: cms datafinal error`). The kernel's
   `sign-file -s` still appends it.
 
+## Installation
+
+On Arch Linux, the package is
+[`pcrlock-toolkit-git`](https://github.com/ChrisTX/aur-packages/tree/master/packages/local/pcrlock-toolkit-git),
+in the repository of the AUR packages, built from the newest commit here:
+
+```sh
+git clone https://github.com/ChrisTX/aur-packages.git
+cd aur-packages/packages/local/pcrlock-toolkit-git && makepkg -si
+```
+
 ## Layout
 
 | Path | Purpose |
